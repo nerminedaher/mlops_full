@@ -1,0 +1,15 @@
+schema: '2.0'
+
+stages:
+  download_cifar10:
+    cmd: >
+      python -c "
+      import torchvision.datasets as D;
+      D.CIFAR10(root='data/', train=True,  download=True);
+      D.CIFAR10(root='data/', train=False, download=True);
+      print('CIFAR-10 downloaded successfully.')
+      "
+    outs:
+      - data/cifar-10-batches-py:
+          cache: true
+          push: true

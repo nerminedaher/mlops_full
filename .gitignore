@@ -1,0 +1,41 @@
+## Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+
+## Data — DVC-tracked (never commit raw data to Git)
+/data/
+!/data/.gitkeep
+
+## Model artifacts (generated)
+/models/
+!/models/.gitkeep
+
+## Reports (generated)
+/reports/
+!/reports/.gitkeep
+
+## MLflow local (only when running outside Docker)
+/mlruns/
+
+## DVC internals
+.dvc/cache/
+.dvc/tmp/
+
+## Environment secrets
+.env
+*.env
+
+## Logs
+*.log
+
+## OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

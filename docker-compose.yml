@@ -1,0 +1,189 @@
+version: "3.9"
+
+# ============================================================
+#  CIFAR-10 MLOps — Docker Compose
+#  Services: MinIO · PostgreSQL · MLflow · ZenML · Pipelines
+# ============================================================
+
+networks:
+  mlops:
+    driver: bridge
+
+volumes:
+  minio-data:
+  postgres-data:
+  zenml-data:
+
+# ── Shared environment used by pipeline containers ──────────
+x-pipeline-env: &pipeline-env
+  MLFLOW_TRACKING_URI: http://mlflow:5000
+  MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+  AWS_ACCESS_KEY_ID: minioadmin
+  AWS_SECRET_ACCESS_KEY: minioadmin123
+  ZENML_STORE_URL: http://zenml:8080
+  DVC_REMOTE_URL: s3://dvc-bucket/data
+  PYTHONPATH: /app
+  PYTHONUNBUFFERED: "1"
+
+services:
+
+  # ── 1. MinIO  (S3-compatible — DVC remote + MLflow artifact store) ────────
+  minio:
+    image: minio/minio:RELEASE.2024-03-15T01-07-19Z
+    container_name: minio
+    networks: [mlops]
+    ports:
+      - "9000:9000"   # S3 API
+      - "9001:9001"   # Web console
+    volumes:
+      - minio-data:/data
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin123
+    command: minio server /data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # ── 2. MinIO bucket initialiser (runs once) ───────────────────────────────
+  minio-init:
+    image: minio/mc:RELEASE.2024-03-13T23-51-57Z
+    container_name: minio-init
+    networks: [mlops]
+    depends_on:
+      minio:
+        condition: service_started
+    environment:
+      MC_HOST_local: http://minioadmin:minioadmin123@minio:9000
+    entrypoint: >
+      /bin/sh -c "
+        echo '>>> Creating buckets ...';
+        mc mb --ignore-existing local/dvc-bucket;
+        mc mb --ignore-existing local/mlflow-artifacts;
+        mc anonymous set download local/mlflow-artifacts;
+        echo '>>> Buckets ready';
+      "
+
+  # ── 3. PostgreSQL  (MLflow backend + ZenML metadata store) ───────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: postgres
+    networks: [mlops]
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/init_db.sql:ro
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin123
+      POSTGRES_DB: mlops
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d mlops"]
+      interval: 8s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # ── 4. MLflow Tracking Server ─────────────────────────────────────────────
+  mlflow:
+    build:
+      context: docker/mlflow
+      dockerfile: Dockerfile
+    container_name: mlflow
+    networks: [mlops]
+    ports:
+      - "5000:5000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+      AWS_ACCESS_KEY_ID: minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin123
+    command: >
+      mlflow server
+        --backend-store-uri postgresql://admin:admin123@postgres:5432/mlflow
+        --default-artifact-root s3://mlflow-artifacts/
+        --host 0.0.0.0
+        --port 5000
+        --serve-artifacts
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:5000/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 15
+      start_period: 20s
+
+  # ── 5. ZenML Server ───────────────────────────────────────────────────────
+  zenml:
+    build:
+      context: docker/zenml
+      dockerfile: Dockerfile
+    container_name: zenml
+    networks: [mlops]
+    ports:
+      - "8080:8080"
+    volumes:
+      - zenml-data:/zenml/.zenconfig
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ZENML_STORE_URL: postgresql://admin:admin123@postgres:5432/zenml
+      ZENML_DEFAULT_USER_NAME: admin
+      ZENML_DEFAULT_USER_PASSWORD: admin
+      ZENML_DEFAULT_PROJECT_NAME: cifar10
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8080/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ── 6. Training Pipeline ──────────────────────────────────────────────────
+  trainer:
+    build:
+      context: .
+      dockerfile: docker/pipeline/Dockerfile
+    container_name: trainer
+    networks: [mlops]
+    depends_on:
+      mlflow:
+        condition: service_healthy
+      zenml:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    volumes:
+      - ./data:/app/data
+      - ./models:/app/models
+      - ./reports:/app/reports
+      - ./configs:/app/configs:ro
+    environment:
+      <<: *pipeline-env
+    profiles: ["training"]
+    command: python /app/src/run_training.py
+
+  # ── 7. Monitoring Pipeline ────────────────────────────────────────────────
+  monitor:
+    build:
+      context: .
+      dockerfile: docker/pipeline/Dockerfile
+    container_name: monitor
+    networks: [mlops]
+    depends_on:
+      mlflow:
+        condition: service_healthy
+      zenml:
+        condition: service_healthy
+    volumes:
+      - ./data:/app/data
+      - ./models:/app/models
+      - ./reports:/app/reports
+      - ./configs:/app/configs:ro
+    environment:
+      <<: *pipeline-env
+    profiles: ["monitoring"]
+    command: python /app/src/run_monitoring.py

@@ -1,0 +1,58 @@
+project:
+  name: cifar10-cnn-classifier
+  version: "1.0.0"
+  seed: 42
+
+data:
+  dataset: cifar10
+  data_dir: /app/data
+  train_split: 0.8
+  val_split: 0.1
+  test_split: 0.1
+
+model:
+  name: cifar10_cnn
+  num_classes: 10
+  architecture:
+    dropout: 0.3
+    fc_layers: [512, 256]
+
+training:
+  epochs: 20
+  batch_size: 128
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  num_workers: 0          # set to 0 inside Docker to avoid multiprocess issues
+  early_stopping:
+    patience: 5
+    min_delta: 0.001
+
+mlflow:
+  tracking_uri: http://mlflow:5000
+  experiment_name: cifar10-classification
+  monitoring_experiment: cifar10-monitoring
+  model_name: cifar10-cnn
+
+zenml:
+  stack_name: mlops-stack
+  experiment_tracker: mlflow-tracker
+  artifact_store: minio-store
+
+monitoring:
+  drift_threshold: 0.15
+  reference_window: 1000
+  current_window: 500
+  retrain_on_drift: true
+  reports_dir: /app/reports
+
+classes:
+  - airplane
+  - automobile
+  - bird
+  - cat
+  - deer
+  - dog
+  - frog
+  - horse
+  - ship
+  - truck
